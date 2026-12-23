@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Added
+- **Generic GDB server backend.** `connect` takes `backend: "gdb"` to drive any GDB server (OpenOCD, pyOCD, J-Link GDB Server, QEMU, Renode) with plain RSP packets only. Registers come from the server's target description (`p`, or `g` when `p` is unsupported); run, halt and step use `c`, the interrupt byte and `s`. The backend tracks the run state: `get_status` reports `Running`, a breakpoint hit is picked up on the next call, and memory, register and breakpoint access on a running target is refused at once instead of blocking. An empty reply counts as unsupported, never as success. `disconnect` removes the session's breakpoints and leaves the target running. Reset has no standard packet and is left to the GDB server. The `openocd` and `probe-rs` backends are unchanged.
+
 ## 0.4.0 — 2026-12-08
 
 STM32U3 via probe-rs 0.32, defmt decoding on RTT, and a stdio handshake that

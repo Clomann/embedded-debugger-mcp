@@ -27,11 +27,11 @@ pub struct DebugSession {
 
 impl DebugSession {
     /// Return the probe-rs `Session` for probe-rs-only operations, or a clear
-    /// error when the active session uses the OpenOCD backend.
+    /// error when the active session uses a GDB-server backend (openocd or gdb).
     pub(super) fn probe_session(&self) -> Result<Arc<tokio::sync::Mutex<Session>>, McpError> {
         self.probe_rs_session.clone().ok_or_else(|| {
             McpError::internal_error(
-                "This operation requires the probe-rs backend; the active session uses OpenOCD. \
+                "This operation requires the probe-rs backend; the active session uses a GDB server. \
                  Reconnect with backend=\"probe-rs\" for flash/RTT operations."
                     .to_string(),
                 None,

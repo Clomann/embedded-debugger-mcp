@@ -1,18 +1,20 @@
 //! Debug backend abstraction (dual-engine).
 //!
-//! A single `DebugBackend` trait unifies the two execution engines so the MCP
-//! tool layer speaks one API and never learns two. The concrete engine (probe-rs
-//! native, or OpenOCD via GDB Remote Serial Protocol) is an implementation
-//! detail chosen at `connect` time.
+//! A single `DebugBackend` trait unifies the execution engines so the MCP tool
+//! layer speaks one API and never learns several. The concrete engine (probe-rs
+//! native, OpenOCD via GDB Remote Serial Protocol, or any GDB server via plain
+//! RSP) is an implementation detail chosen at `connect` time.
 
 use async_trait::async_trait;
 
 use crate::error::Result;
 
+mod gdb_backend;
 mod openocd_backend;
 mod probe_rs_backend;
 pub mod rsp;
 
+pub use gdb_backend::GdbBackend;
 pub use openocd_backend::OpenOcdBackend;
 pub use probe_rs_backend::ProbeRsBackend;
 
@@ -21,6 +23,7 @@ pub use probe_rs_backend::ProbeRsBackend;
 pub enum BackendKind {
     ProbeRs,
     OpenOcd,
+    Gdb,
 }
 
 impl std::fmt::Display for BackendKind {
@@ -28,6 +31,7 @@ impl std::fmt::Display for BackendKind {
         match self {
             BackendKind::ProbeRs => write!(f, "probe-rs"),
             BackendKind::OpenOcd => write!(f, "openocd"),
+            BackendKind::Gdb => write!(f, "gdb"),
         }
     }
 }
@@ -68,7 +72,7 @@ pub struct CoreSnapshot {
     pub halt_reason: Option<String>,
 }
 
-/// The unified debug engine interface. probe-rs and OpenOCD both implement it.
+/// The unified debug engine interface. Every engine implements it.
 #[async_trait]
 pub trait DebugBackend: Send {
     fn kind(&self) -> BackendKind;
@@ -104,5 +108,10 @@ pub trait DebugBackend: Send {
             state,
             halt_reason: None,
         })
+    }
+
+    /// Release the target when the session ends. Default: nothing to do.
+    async fn detach(&mut self) -> Result<()> {
+        Ok(())
     }
 }

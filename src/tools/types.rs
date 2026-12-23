@@ -27,11 +27,12 @@ pub struct ConnectArgs {
     /// Whether to halt after connecting
     #[serde(default = "default_true")]
     pub halt_after_connect: bool,
-    /// Debug engine: "probe-rs" (default, native) or "openocd" (GDB RSP).
+    /// Debug engine: "probe-rs" (default, native), "openocd" (GDB RSP plus
+    /// OpenOCD monitor commands) or "gdb" (plain GDB RSP, any GDB server).
     #[serde(default = "default_backend")]
     pub backend: String,
-    /// OpenOCD GDB remote address when backend="openocd" (default "127.0.0.1:3333").
-    /// Requires a running `openocd` exposing its GDB port.
+    /// GDB server address when backend="openocd" or "gdb" (default "127.0.0.1:3333").
+    /// Requires a running GDB server (e.g. `openocd`) listening there.
     #[serde(default = "default_openocd_address")]
     pub openocd_address: String,
 }

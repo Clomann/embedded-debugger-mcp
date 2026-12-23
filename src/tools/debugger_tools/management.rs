@@ -4,7 +4,7 @@ use std::sync::Arc;
 use tracing::{debug, error, info};
 
 use super::session::{DebugSession, EmbeddedDebuggerToolHandler};
-use crate::backend::{DebugBackend, OpenOcdBackend, ProbeRsBackend};
+use crate::backend::{DebugBackend, GdbBackend, OpenOcdBackend, ProbeRsBackend};
 use crate::rtt::RttManager;
 use crate::tools::types::*;
 use probe_rs::{probe::list::Lister, Permissions};
@@ -79,6 +79,11 @@ impl EmbeddedDebuggerToolHandler {
         // OpenOCD backend: talk to an already-running openocd over GDB RSP.
         if args.backend.eq_ignore_ascii_case("openocd") {
             return self.connect_openocd(&args, session_slot).await;
+        }
+
+        // Generic GDB server (OpenOCD, pyOCD, J-Link, QEMU, Renode) over plain RSP.
+        if args.backend.eq_ignore_ascii_case("gdb") {
+            return self.connect_gdb(&args, session_slot).await;
         }
 
         // Real probe-rs implementation
@@ -267,17 +272,22 @@ impl EmbeddedDebuggerToolHandler {
 
         match removed_session {
             Some(session) => {
+                let detach_note = match session.backend.lock().await.detach().await {
+                    Ok(()) => String::new(),
+                    Err(e) => format!("\nWarning: releasing the target failed: {}\n", e),
+                };
                 let message = format!(
                     "Debug session disconnected successfully\n\n\
                     Session ID: {}\n\
                     Probe: {}\n\
                     Target: {}\n\
-                    Duration: {:.1} minutes\n\n\
+                    Duration: {:.1} minutes\n{}\n\
                     probe-rs Session resources have been cleaned up.",
                     args.session_id,
                     session.probe_identifier,
                     session.target_chip,
-                    (chrono::Utc::now() - session.created_at).num_seconds() as f64 / 60.0
+                    (chrono::Utc::now() - session.created_at).num_seconds() as f64 / 60.0,
+                    detach_note
                 );
 
                 info!("Disconnected debug session: {}", args.session_id);
@@ -386,6 +396,71 @@ impl EmbeddedDebuggerToolHandler {
         );
 
         info!("Created OpenOCD debug session: {}", session_id);
+        Ok(CallToolResult::success(vec![Content::text(message)]))
+    }
+
+    /// Establish a session backed by any GDB server, over plain RSP only.
+    async fn connect_gdb(
+        &self,
+        args: &ConnectArgs,
+        session_slot: OwnedSemaphorePermit,
+    ) -> Result<CallToolResult, McpError> {
+        let address = args.openocd_address.clone();
+        info!("Connecting to GDB server at {}", address);
+
+        let mut backend = GdbBackend::connect(&address).await.map_err(|e| {
+            McpError::internal_error(
+                format!(
+                    "Failed to connect to the GDB server at {}: {}. Ensure it is running \
+                     and listening on that address.",
+                    address, e
+                ),
+                None,
+            )
+        })?;
+
+        // GDB servers halt the target on attach; resume it unless asked not to.
+        if !args.halt_after_connect {
+            backend.run().await.map_err(|e| {
+                McpError::internal_error(
+                    format!("Connected but failed to resume target: {}", e),
+                    None,
+                )
+            })?;
+        }
+
+        let session_id = format!("session_{}", uuid::Uuid::new_v4());
+        let boxed: Box<dyn DebugBackend> = Box::new(backend);
+        let debug_session = DebugSession {
+            session_id: session_id.clone(),
+            probe_identifier: format!("gdb@{}", address),
+            target_chip: args.target_chip.clone(),
+            created_at: chrono::Utc::now(),
+            backend: Arc::new(tokio::sync::Mutex::new(boxed)),
+            probe_rs_session: None,
+            rtt_manager: Arc::new(tokio::sync::Mutex::new(RttManager::new())),
+            _session_slot: session_slot,
+        };
+
+        {
+            let mut sessions = self.sessions.write().await;
+            sessions.insert(session_id.clone(), Arc::new(debug_session));
+        }
+
+        let message = format!(
+            "Debug session established (GDB backend).\n\n\
+            Session ID: {}\n\
+            GDB server: {}\n\
+            Target: {}\n\
+            Halted after connect: {}\n\n\
+            Available: read_memory, write_memory, halt, run, step, breakpoints, \
+            diagnose_fault. Memory, registers and breakpoints need a halted target. \
+            Reset goes through the GDB server; flash and RTT require the probe-rs backend. \
+            disconnect removes this session's breakpoints and leaves the target running.",
+            session_id, address, args.target_chip, args.halt_after_connect
+        );
+
+        info!("Created GDB debug session: {}", session_id);
         Ok(CallToolResult::success(vec![Content::text(message)]))
     }
 }

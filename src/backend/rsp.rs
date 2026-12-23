@@ -7,10 +7,15 @@
 //! Using RSP (rather than shelling out `openocd -c "TCL"`) means the model
 //! makes one structured tool call instead of typing commands and parsing text.
 
+use std::time::Duration;
+
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 use crate::error::{DebugError, Result};
+
+/// How long the rest of a packet may take once its `$` has arrived.
+const PACKET_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// RSP checksum: modulo-256 sum of the payload bytes.
 pub(crate) fn checksum(bytes: &[u8]) -> u8 {
@@ -116,6 +121,49 @@ impl RspClient {
     pub async fn command(&mut self, payload: &str) -> Result<String> {
         self.send_packet(payload).await?;
         self.recv_packet().await
+    }
+
+    /// Send the raw interrupt byte (0x03) without waiting for the stop reply.
+    pub async fn send_break(&mut self) -> Result<()> {
+        self.stream.write_all(&[0x03]).await?;
+        self.stream.flush().await?;
+        Ok(())
+    }
+
+    /// Wait up to `wait` for a packet the peer sends on its own (a stop reply
+    /// while the target runs). `None` when nothing arrived. Stray bytes before
+    /// a packet (duplicate acks) are skipped.
+    pub async fn poll_packet(&mut self, wait: Duration) -> Result<Option<String>> {
+        let deadline = tokio::time::Instant::now() + wait;
+        let mut b = [0u8; 1];
+        loop {
+            match tokio::time::timeout_at(deadline, self.stream.peek(&mut b)).await {
+                Err(_) => return Ok(None),
+                Ok(Ok(0)) => {
+                    return Err(DebugError::ConnectionFailed(
+                        "GDB server closed the connection".to_string(),
+                    ))
+                }
+                Ok(Ok(_)) if b[0] != b'$' => {
+                    self.stream.read_exact(&mut b).await?;
+                }
+                Ok(Ok(_)) => {
+                    // A packet is arriving: the rest follows at once.
+                    return match tokio::time::timeout(PACKET_TIMEOUT, self.recv_packet()).await {
+                        Ok(pkt) => pkt.map(Some),
+                        Err(_) => Err(DebugError::OperationTimeout),
+                    };
+                }
+                Ok(Err(e)) => return Err(e.into()),
+            }
+        }
+    }
+
+    /// `command` that gives up after `wait` instead of blocking forever.
+    pub async fn command_timeout(&mut self, payload: &str, wait: Duration) -> Result<String> {
+        tokio::time::timeout(wait, self.command(payload))
+            .await
+            .map_err(|_| DebugError::OperationTimeout)?
     }
 
     /// Interrupt (halt) a running target: raw 0x03, then drain the stop reply.

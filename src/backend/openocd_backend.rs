@@ -37,7 +37,7 @@ impl OpenOcdBackend {
 /// guessing a gdb register number. `p<n>` is architecture-specific and, on the
 /// esp32-s3 Xtensa target, the GDB target description exposes no register map
 /// at all — but `monitor reg pc` returns the correct value. Verified on real S3.
-fn role_register_names(reg: CoreRegId) -> &'static [&'static str] {
+pub(super) fn role_register_names(reg: CoreRegId) -> &'static [&'static str] {
     match reg {
         CoreRegId::Pc => &["pc"],
         CoreRegId::Sp => &["sp", "a1"],
