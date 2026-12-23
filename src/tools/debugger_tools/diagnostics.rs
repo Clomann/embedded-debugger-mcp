@@ -200,9 +200,9 @@ impl EmbeddedDebuggerToolHandler {
     #[tool(
         description = "Unwind the stack after a crash and map each frame to a source line. On the \
         probe-rs backend this returns a full DWARF backtrace (function + file:line per frame). On \
-        the OpenOCD backend it reads the Cortex-M exception stack frame and maps the faulting PC \
-        and caller LR to source lines. Requires elf_path pointing at firmware built with debug \
-        info (.debug_line). Halt the target in the fault context first."
+        the OpenOCD and GDB backends it reads the Cortex-M exception stack frame and maps the \
+        faulting PC and caller LR to source lines. Requires elf_path pointing at firmware built \
+        with debug info (.debug_line). Halt the target in the fault context first."
     )]
     async fn unwind_exception(
         &self,
@@ -278,7 +278,7 @@ impl EmbeddedDebuggerToolHandler {
             return Ok(CallToolResult::success(vec![Content::text(text)]));
         }
 
-        // OpenOCD (no probe-rs Core): Level-1 exception-frame read + mapping.
+        // OpenOCD or GDB (no probe-rs Core): Level-1 exception-frame read + mapping.
         let (cur_pc, cur_sp, lr, backend_kind) = {
             let mut backend = session_arc.backend.lock().await;
             let kind = backend.kind().to_string();
@@ -302,7 +302,7 @@ impl EmbeddedDebuggerToolHandler {
                 note = "In an exception but SP is unavailable; showing current PC only.";
             }
         } else if exc.in_exception && exc.uses_psp {
-            note = "Faulting frame is on PSP (RTOS/threaded); the OpenOCD backend cannot read PSP here. Use the probe-rs backend for a full backtrace.";
+            note = "Faulting frame is on PSP (RTOS/threaded); this backend cannot read PSP here. Use the probe-rs backend for a full backtrace.";
         } else {
             note = "Core is not in an exception context (LR is not EXC_RETURN); showing current PC only.";
         }

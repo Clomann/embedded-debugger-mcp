@@ -4,9 +4,9 @@
 [![RMCP](https://img.shields.io/badge/RMCP-0.3.2-blue.svg)](https://github.com/modelcontextprotocol/rust-sdk)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-Embedded Debugger MCP 是一个 Rust 嵌入式调试服务器，可通过 probe-rs（原生）
-或 OpenOCD（走 GDB Remote Serial Protocol）两种后端调试。它为 AI 助手提供同一套
-MCP 工具——探针发现、目标控制、内存、断点、Flash、RTT，以及面向 AI 的崩溃诊断
+Embedded Debugger MCP 是一个 Rust 嵌入式调试服务器，可通过 probe-rs（原生）、
+OpenOCD 或任意其他 GDB server（走 GDB Remote Serial Protocol）调试。它为 AI
+助手提供同一套 MCP 工具——探针发现、目标控制、内存、断点、Flash、RTT，以及面向 AI 的崩溃诊断
 ——同时也提供小型 CLI 和内置 skill，让用户即使不安装 MCP 客户端也能先用命令行
 工作流。
 
@@ -14,8 +14,9 @@ MCP 工具——探针发现、目标控制、内存、断点、Flash、RTT，�
 
 ## 功能
 
-- 同一套 MCP 工具运行在两种可切换后端上（probe-rs 原生 / OpenOCD 走 GDB RSP），
-  在 connect 时选择。已在真实 ESP32-S3 上验证。
+- 同一套 MCP 工具运行在三种可切换后端上（probe-rs 原生 / OpenOCD 走 GDB RSP /
+  任意 GDB server 走纯 RSP），在 connect 时选择。已在真实 ESP32-S3（OpenOCD）
+  和 STM32H745（纯 GDB）上验证。
 - MCP 工具覆盖探针发现、目标连接、核心控制、内存访问、断点、Flash 编程、RTT 通信
   和崩溃诊断（`diagnose_fault`、`unwind_exception`）。
 - probe-rs 后端支持 STM32U3（probe-rs 0.32，该系列在 0.31 加入）。`connect`
@@ -35,10 +36,10 @@ MCP client or CLI
 embedded-debugger-mcp  (one MCP tool set)
         |
         v
-DebugBackend:  probe-rs (native)  |  OpenOCD (GDB RSP)
+DebugBackend:  probe-rs (native)  |  OpenOCD (GDB RSP)  |  GDB server (plain RSP)
         |
         v
-debug probe / openocd  ->  target MCU
+debug probe / openocd / GDB server  ->  target MCU
 ```
 
 ## 要求
@@ -46,7 +47,8 @@ debug probe / openocd  ->  target MCU
 - Rust stable 工具链。
 - probe-rs 兼容调试探针，例如 ST-Link、J-Link、DAPLink、Black Magic Probe
   或受支持的 FTDI 探针。或者一个已运行、暴露了 GDB 端口的 `openocd`（例如 ESP32
-  用 openocd-esp32），以使用 `openocd` 后端。
+  用 openocd-esp32），以使用 `openocd` 后端；或任意一个已运行的 GDB server
+  （OpenOCD、pyOCD、J-Link GDB Server、QEMU、Renode），以使用 `gdb` 后端。
 - 目标芯片和可工作的 SWD/JTAG 连线。
 - STM32 demo 固件检查需要 nightly Rust 和 `rust-src`。
 
@@ -168,7 +170,7 @@ validator 时验证标准 `SKILL.md` 布局，第三个命令验证 Claude Code 
 
 ## 后端
 
-同一套工具运行在两个可互换的引擎之上，在 `connect` 时选择：
+同一套工具运行在三个可互换的引擎之上，在 `connect` 时选择：
 
 - `backend: "probe-rs"`（默认）——原生 probe-rs，完整支持 flash 与 RTT。
 - `backend: "openocd"`（实验性）——通过 GDB Remote Serial Protocol 连接一个已运行
@@ -180,8 +182,13 @@ validator 时验证标准 `SKILL.md` 布局，第三个命令验证 Claude Code 
   `unwind_exception` 仍是 Cortex-M 专属，不适用于 Xtensa。启动 openocd 时须加
   `gdb_memory_map disable`，否则它会在 GDB 连接时探 flash 失败并拒绝连接，例如
   `openocd -f board/esp32s3-builtin.cfg -c "gdb_memory_map disable"`。
+- `backend: "gdb"`——连接 `openocd_address`（同一个字段，默认 `127.0.0.1:3333`）上
+  任意一个已运行的 GDB server，只使用标准的 GDB Remote Serial Protocol 报文。适用于
+  不认识 OpenOCD `monitor` 命令的 server（Renode、QEMU、pyOCD、J-Link GDB Server）；
+  在 OpenOCD 上，若不希望结果依赖对其文本输出的解析，也可以使用它。flash 与 RTT
+  仍仅 probe-rs 支持。详见下方「纯 GDB 后端」。
 
-对 AI 而言两者是同一套工具，只有 `connect` 参数不同。
+对 AI 而言它们是同一套工具，只有 `connect` 参数不同。
 
 STM32U3（以及本服务能挂接的其他芯片）由 probe-rs 内置目标库按名称解析。本仓库
 使用 probe-rs 0.32，其中包含 0.31 起加入的 STM32U3 系列。`target_chip` 填
@@ -190,6 +197,79 @@ probe-rs 的封装名，例如 `STM32U375CETx` 或 `STM32U385RGTx`，与其他 S
 脚本；只有当你启动的 OpenOCD 进程本身带有对应 target 配置（较新的上游 OpenOCD
 提供 `target/stm32u3x.cfg`）时，OpenOCD 路径才能连上 U3。STM32U3 的支持路径是
 probe-rs。
+
+### 纯 GDB 后端
+
+行为说明：
+
+- 寄存器编号取自 server 的 target description（`qXfer:features:read`），用 `p`
+  读取；server 不支持 `p` 时改用 `g`。没有 target description 时按 ARM 编号处理。
+- `run`、`halt`、`step` 分别发送 `c`、中断字节和 `s`。`run` 立即返回；
+  `get_status` 报告 `Running`，命中断点会在下一次调用时被识别。
+- 目标运行时，内存、寄存器和断点操作会立即报错（提示先 halt），而不是一直阻塞。
+- 空回复（不支持该报文）或错误回复一律报告为错误，绝不当作成功。
+- `disconnect` 会清除本会话设置的断点，并让目标继续运行。若设置
+  `halt_after_connect: false`，连接后会立即恢复运行（GDB server 在调试器接入时会
+  halt 目标）。
+- `reset` 没有标准报文。它发送 server 自己的 `monitor reset halt`（OpenOCD、
+  pyOCD），检查回复，并确认目标随后报告已 halt。不支持该命令的 server（Renode）
+  会返回错误，正在运行的目标保持运行。
+- `connect` 仍要求填写 `probe_selector` 和 `target_chip`，但在这里只作标签；
+  连接到哪个核由 GDB server 决定。
+
+已在 Renode 上以及通过 OpenOCD 0.12 在真实 STM32H745（两个核）上验证。QEMU 和
+pyOCD 使用同样的协议，但尚未实测。
+
+OpenOCD（每个核一个 GDB 端口；要调试 STM32H745 的第二个核，在 target 配置之前加
+`-c "set DUAL_CORE 1"`，并连接 3334 端口）：
+
+```bash
+openocd -f interface/stlink-dap.cfg -f target/stm32h7x.cfg
+```
+
+```json
+{"probe_selector": "auto", "target_chip": "STM32H745", "backend": "gdb", "openocd_address": "127.0.0.1:3333"}
+```
+
+任何 GDB 客户端连接时 OpenOCD 都会探测 flash，探测失败就拒绝连接，所以上面
+`gdb_memory_map disable` 的说明同样适用于本后端。
+
+Renode，在其 monitor 中执行：
+
+```text
+include @scripts/single-node/stm32f4_discovery.resc
+machine StartGdbServer 3333
+start
+```
+
+然后按上面的方式连接，`openocd_address` 填 `127.0.0.1:3333`。Renode 没有
+`monitor reset halt`，因此 `reset` 在这里会报错。停在 `wfi` 的核在中断到来之前，
+`step` 不会执行任何指令。
+
+QEMU（`-s` 在 1234 端口开启 GDB server，`-S` 让 CPU 保持停止，直到调试器让它继续）：
+
+```bash
+qemu-system-arm -M netduinoplus2 -nographic -kernel firmware.elf -s -S
+```
+
+连接时 `openocd_address` 填 `127.0.0.1:1234`。任何适用于该机器的 Cortex-M ELF
+都可以；`examples/defmt_rtt` 的 STM32F4 内存布局与它一致。
+
+不想先配置 MCP 客户端时，可以直接用 smoke 示例试一个 server。它会 halt、读寄存器
+和内存、单步、运行、再次 halt，最后 detach，全程不写入任何内容：
+
+```bash
+cargo run --release --example gdb_smoke -- 127.0.0.1:3333 0x20000000
+```
+
+限制：
+
+- 仅支持 all-stop：每个连接一个核，不支持 non-stop 模式，也不感知线程或 RTOS。
+  多核目标请每个 GDB 端口各开一个会话。
+- 仅支持硬件断点（`Z1`）；在真实硬件上数量受内核限制。不支持软件断点和观察点。
+- 不支持 flash 擦除、烧录和 RTT；请使用 probe-rs 后端或你自己的烧录工具。
+- `diagnose_fault` 与 `unwind_exception` 的行为与 `openocd` 后端相同：仅适用于
+  Cortex-M，`unwind_exception` 映射的是异常栈帧，而不是完整的 DWARF 调用栈。
 
 ## MCP 工具集
 
@@ -226,7 +306,7 @@ probe-rs。
 | 工具 | 用途 |
 |------|------|
 | `diagnose_fault` | 一次调用读取 Cortex-M SCB 故障寄存器（CFSR/HFSR/MMFAR/BFAR/SHCSR/CPUID）及 PC/SP/LR，返回含已置位故障标志的紧凑结构化证据。只给原始证据、不下根因结论。请先 halt 目标。 |
-| `unwind_exception` | 崩溃后回溯栈并把每帧映射到源码行。probe-rs 后端用 probe-rs 自带回溯器给出完整 DWARF 调用栈（每帧函数名+file:line）；OpenOCD 后端读取 Cortex-M 异常栈帧，把出错 PC/调用者 LR 映射到源码行。需 `elf_path` 指向带调试信息(`.debug_line`)的固件。 |
+| `unwind_exception` | 崩溃后回溯栈并把每帧映射到源码行。probe-rs 后端用 probe-rs 自带回溯器给出完整 DWARF 调用栈（每帧函数名+file:line）；OpenOCD 后端读取 Cortex-M 异常栈帧，把出错 PC/调用者 LR 映射到源码行，`gdb` 后端相同。需 `elf_path` 指向带调试信息(`.debug_line`)的固件。 |
 
 Flash:
 

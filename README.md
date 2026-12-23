@@ -4,8 +4,9 @@
 [![RMCP](https://img.shields.io/badge/RMCP-0.3.2-blue.svg)](https://github.com/modelcontextprotocol/rust-sdk)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-Embedded Debugger MCP is a Rust server for embedded debugging through either
-probe-rs (native) or OpenOCD (via the GDB Remote Serial Protocol). It exposes a
+Embedded Debugger MCP is a Rust server for embedded debugging through probe-rs
+(native), OpenOCD, or any other GDB server (via the GDB Remote Serial Protocol).
+It exposes a
 single MCP tool set for AI assistants — probe discovery, target control, memory,
 breakpoints, flash, RTT, and AI-facing crash diagnosis — plus a small CLI and
 bundled skill for a command-driven workflow without setting up an MCP client
@@ -15,8 +16,9 @@ Language versions: [English](README.md) | [中文](README_zh.md)
 
 ## What It Provides
 
-- One MCP tool set over two interchangeable backends (probe-rs native, or
-  OpenOCD via GDB RSP), chosen at connect. Validated on real ESP32-S3.
+- One MCP tool set over three interchangeable backends (probe-rs native,
+  OpenOCD via GDB RSP, or any GDB server via plain RSP), chosen at connect.
+  Validated on real ESP32-S3 (OpenOCD) and STM32H745 (plain GDB).
 - MCP tools for probe discovery, target connection, core control, memory access,
   breakpoints, flash programming, RTT communication, and crash diagnosis
   (`diagnose_fault`, `unwind_exception`).
@@ -39,10 +41,10 @@ MCP client or CLI
 embedded-debugger-mcp  (one MCP tool set)
         |
         v
-DebugBackend:  probe-rs (native)  |  OpenOCD (GDB RSP)
+DebugBackend:  probe-rs (native)  |  OpenOCD (GDB RSP)  |  GDB server (plain RSP)
         |
         v
-debug probe / openocd  ->  target MCU
+debug probe / openocd / GDB server  ->  target MCU
 ```
 
 ## Requirements
@@ -51,7 +53,8 @@ debug probe / openocd  ->  target MCU
 - A probe-rs compatible debug probe such as ST-Link, J-Link, DAPLink, Black
   Magic Probe, or a supported FTDI-based probe. Alternatively, a running
   `openocd` exposing its GDB port (e.g. openocd-esp32 for ESP32) to use the
-  `openocd` backend.
+  `openocd` backend, or any running GDB server (OpenOCD, pyOCD, J-Link GDB
+  Server, QEMU, Renode) to use the `gdb` backend.
 - A supported target chip and working SWD/JTAG wiring for hardware operations.
 - Nightly Rust plus `rust-src` for the bundled STM32 demo firmware check.
 
@@ -176,7 +179,7 @@ installed, and the third validates the Claude Code plugin manifest.
 
 ## Backends
 
-The tools run over one of two interchangeable engines, selected at `connect`:
+The tools run over one of three interchangeable engines, selected at `connect`:
 
 - `backend: "probe-rs"` (default) — native probe-rs; full flash and RTT support.
 - `backend: "openocd"` (experimental) — connects to an already-running `openocd`
@@ -190,8 +193,14 @@ The tools run over one of two interchangeable engines, selected at `connect`:
   not apply to Xtensa. Start openocd with `gdb_memory_map disable`, otherwise
   it probes flash on the GDB connect, fails, and rejects the connection — e.g.
   `openocd -f board/esp32s3-builtin.cfg -c "gdb_memory_map disable"`.
+- `backend: "gdb"` — connects to any running GDB server at `openocd_address`
+  (the same field, default `127.0.0.1:3333`) and speaks only standard GDB
+  Remote Serial Protocol packets. Use it for servers that do not know
+  OpenOCD's `monitor` commands (Renode, QEMU, pyOCD, J-Link GDB Server), or
+  with OpenOCD when results should not depend on parsing its text output.
+  Flash and RTT are probe-rs only. See [Plain GDB backend](#plain-gdb-backend).
 
-The AI sees the same tool set for both; only `connect` arguments change.
+The AI sees the same tool set for all of them; only `connect` arguments change.
 
 STM32U3 (and every other chip this server can attach to) is selected by name
 from probe-rs's built-in target registry. This crate tracks probe-rs 0.32, which
@@ -202,6 +211,90 @@ does not gain an STM32U3 script here. It reaches a U3 only if your OpenOCD
 process was started with a target config that supports it (upstream
 `target/stm32u3x.cfg` on recent OpenOCD). Probe-rs is the supported path for
 STM32U3.
+
+### Plain GDB backend
+
+How it behaves:
+
+- Registers are numbered from the server's target description
+  (`qXfer:features:read`) and read with `p`, or with `g` when the server has
+  no `p`. Without a target description the ARM numbering is assumed.
+- `run`, `halt`, and `step` send `c`, the interrupt byte, and `s`. `run`
+  returns at once; `get_status` reports `Running`, and a breakpoint hit is
+  picked up on the next call.
+- Memory, register, and breakpoint calls on a running target fail at once
+  with "halt it first" instead of blocking.
+- An empty reply (packet not supported) or an error reply is reported as an
+  error, never as success.
+- `disconnect` removes the session's breakpoints and leaves the target
+  running. With `halt_after_connect: false` the target is resumed right after
+  connect (GDB servers halt it when a debugger attaches).
+- `reset` has no standard packet. It sends the server's `monitor reset halt`
+  (OpenOCD, pyOCD), checks the reply, and checks that the target then reports
+  a halt. A server without that command (Renode) returns an error, and a
+  running target keeps running.
+- `probe_selector` and `target_chip` are required by `connect` but only
+  labels here; the GDB server decides which core you talk to.
+
+Checked on Renode and on a real STM32H745 (both cores) through OpenOCD 0.12.
+QEMU and pyOCD speak the same protocol but have not been tried yet.
+
+OpenOCD (one GDB port per core; for the STM32H745's second core, start it with
+`-c "set DUAL_CORE 1"` before the target config and use port 3334):
+
+```bash
+openocd -f interface/stlink-dap.cfg -f target/stm32h7x.cfg
+```
+
+```json
+{"probe_selector": "auto", "target_chip": "STM32H745", "backend": "gdb", "openocd_address": "127.0.0.1:3333"}
+```
+
+OpenOCD probes flash whenever a GDB client connects and refuses the
+connection if that fails, so the `gdb_memory_map disable` note above applies
+to this backend too.
+
+Renode, from its monitor:
+
+```text
+include @scripts/single-node/stm32f4_discovery.resc
+machine StartGdbServer 3333
+start
+```
+
+Then connect as above with `openocd_address` `127.0.0.1:3333`. Renode has no
+`monitor reset halt`, so `reset` reports an error there. A core waiting in
+`wfi` does not advance on `step` until an interrupt arrives.
+
+QEMU (`-s` opens a GDB server on port 1234, `-S` keeps the CPU stopped until
+a debugger continues it):
+
+```bash
+qemu-system-arm -M netduinoplus2 -nographic -kernel firmware.elf -s -S
+```
+
+Connect with `openocd_address` `127.0.0.1:1234`. Any Cortex-M ELF for that
+machine works; the STM32F4 memory map of `examples/defmt_rtt` matches it.
+
+To try a server without an MCP client, run the smoke example against it. It
+halts, reads registers and memory, steps, runs, halts again and detaches,
+without writing anything:
+
+```bash
+cargo run --release --example gdb_smoke -- 127.0.0.1:3333 0x20000000
+```
+
+Limits:
+
+- All-stop only: one core per connection, no non-stop mode, no thread or RTOS
+  awareness. Open one session per GDB port for multi-core targets.
+- Hardware breakpoints only (`Z1`); on real hardware their number is limited
+  by the core. No software breakpoints or watchpoints.
+- No flash erase or programming and no RTT; use the probe-rs backend or your
+  own flasher.
+- `diagnose_fault` and `unwind_exception` work as on the `openocd` backend:
+  Cortex-M only, and `unwind_exception` maps the exception stack frame rather
+  than a full DWARF backtrace.
 
 ## MCP Tool Set
 
@@ -238,7 +331,7 @@ Diagnostics:
 | Tool | Purpose |
 |------|---------|
 | `diagnose_fault` | Read the Cortex-M SCB fault registers (CFSR/HFSR/MMFAR/BFAR/SHCSR/CPUID) plus PC/SP/LR in one call and return a compact structured evidence bundle with the set fault bits. Reports raw evidence; it does not assert a root cause. Halt the target first. |
-| `unwind_exception` | Unwind the stack after a crash and map each frame to a source line. On the probe-rs backend, returns a full DWARF backtrace (function + file:line per frame) via probe-rs's own unwinder; on the OpenOCD backend, reads the Cortex-M exception stack frame and maps the faulting PC / caller LR to source lines. Needs `elf_path` to firmware built with debug info (`.debug_line`). |
+| `unwind_exception` | Unwind the stack after a crash and map each frame to a source line. On the probe-rs backend, returns a full DWARF backtrace (function + file:line per frame) via probe-rs's own unwinder; on the OpenOCD backend, reads the Cortex-M exception stack frame and maps the faulting PC / caller LR to source lines; the same on the `gdb` backend. Needs `elf_path` to firmware built with debug info (`.debug_line`). |
 
 Flash:
 

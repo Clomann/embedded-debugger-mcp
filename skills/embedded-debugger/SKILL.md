@@ -37,7 +37,7 @@ embedded-debugger-mcp probes list --json
 
 ## Backends
 
-One tool set runs over two interchangeable engines, chosen at `connect`:
+One tool set runs over three interchangeable engines, chosen at `connect`:
 
 - `backend: "probe-rs"` (default) — native probe-rs; supports flash and RTT.
 - `backend: "openocd"` (experimental) — talks to an already-running `openocd`
@@ -52,6 +52,14 @@ One tool set runs over two interchangeable engines, chosen at `connect`:
   - Start openocd with `gdb_memory_map disable`, otherwise it probes flash on
     the GDB connect, fails, and REJECTS the connection. Example:
     `openocd -f board/esp32s3-builtin.cfg -c "gdb_memory_map disable"`.
+- `backend: "gdb"` — any running GDB server (OpenOCD, pyOCD, J-Link GDB Server,
+  QEMU, Renode) at `openocd_address`, with standard RSP packets only. Registers
+  come from the server's target description. `run` returns at once and
+  `get_status` reports `Running`; memory, register and breakpoint calls need a
+  halted target and fail at once otherwise. `reset` uses the server's
+  `monitor reset halt` and reports an error where that does not exist (Renode).
+  `disconnect` removes the session's breakpoints and leaves the target running.
+  No flash and no RTT. One session per core (each core has its own GDB port).
 
 The AI uses the same tools regardless of backend; only `connect` differs.
 
@@ -60,7 +68,8 @@ The AI uses the same tools regardless of backend; only `connect` differs.
 Use MCP tools for session-based operations:
 
 1. `list_probes`
-2. `connect` (add `backend: "openocd"` and `openocd_address` to use OpenOCD)
+2. `connect` (add `backend: "openocd"` or `"gdb"` and `openocd_address` to use
+   a GDB server)
 3. Read-only checks such as `probe_info`, `get_status`, and `read_memory`
 4. On a crash or halt, call `diagnose_fault`: it reads the Cortex-M SCB fault
    registers (CFSR/HFSR/MMFAR/BFAR/SHCSR/CPUID) plus PC/SP/LR and returns a
