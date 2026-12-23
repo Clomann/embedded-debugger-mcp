@@ -404,7 +404,8 @@ to Xtensa (ESP32) targets. The firmware must be built with debug info
 
 - Flash erase is disabled unless `security.allow_flash_erase` or
   `flash.allow_erase` is enabled.
-- Memory writes are controlled by `security.allow_memory_write`.
+- Memory writes (`write_memory`) are disabled unless
+  `security.allow_memory_write` is enabled.
 - Optional memory range restriction uses target memory regions in the
   configuration.
 - Firmware file paths are canonicalized, checked against

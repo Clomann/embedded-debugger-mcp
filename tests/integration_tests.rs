@@ -31,6 +31,13 @@ async fn test_probe_discovery() {
 }
 
 #[test]
+fn test_memory_writes_are_off_by_default() {
+    let config = Config::default();
+    assert!(!config.security.allow_memory_write);
+    assert!(!config.security.allow_flash_erase);
+}
+
+#[test]
 fn test_cli_defaults_do_not_override_config_file_values() {
     let mut config = Config::default();
     config.server.max_sessions = 9;

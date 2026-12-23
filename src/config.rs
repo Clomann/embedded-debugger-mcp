@@ -489,7 +489,7 @@ impl Default for SecurityConfig {
     fn default() -> Self {
         Self {
             allow_flash_erase: false,
-            allow_memory_write: true,
+            allow_memory_write: false,
             restrict_memory_access: false,
             allowed_file_paths: vec![],
             max_file_size: 10485760, // 10MB

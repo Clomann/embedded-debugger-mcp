@@ -370,7 +370,7 @@ cargo check --locked
 
 - 除非启用 `security.allow_flash_erase` 或 `flash.allow_erase`，否则 Flash
   擦除会被拒绝。
-- 内存写入受 `security.allow_memory_write` 控制。
+- 除非启用 `security.allow_memory_write`，否则内存写入（`write_memory`）会被拒绝。
 - 可选内存范围限制使用配置中的目标 memory region。
 - 固件文件路径会做 canonicalize；如果配置了 `security.allowed_file_paths`，
   还会检查路径是否在允许目录内，并检查文件大小限制。

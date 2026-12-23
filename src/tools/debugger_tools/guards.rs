@@ -66,7 +66,7 @@ impl EmbeddedDebuggerToolHandler {
     ) -> Result<(), McpError> {
         if !self.config.security.allow_memory_write {
             return Err(McpError::internal_error(
-                "Memory writes are disabled by configuration.".to_string(),
+                "Memory writes are disabled by configuration. Enable security.allow_memory_write to use this operation.".to_string(),
                 None,
             ));
         }
