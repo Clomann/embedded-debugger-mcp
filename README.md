@@ -250,9 +250,10 @@ openocd -f interface/stlink-dap.cfg -f target/stm32h7x.cfg
 {"probe_selector": "auto", "target_chip": "STM32H745", "backend": "gdb", "openocd_address": "127.0.0.1:3333"}
 ```
 
-OpenOCD probes flash whenever a GDB client connects and refuses the
-connection if that fails, so the `gdb_memory_map disable` note above applies
-to this backend too.
+On an STM32H745 this works with OpenOCD's defaults. OpenOCD probes flash
+whenever a GDB client connects and refuses the connection if that fails, so
+on targets where the probe fails (see the ESP32 note above) start it with
+`gdb_memory_map disable` for this backend too.
 
 Renode, from its monitor:
 

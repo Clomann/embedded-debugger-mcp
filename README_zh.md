@@ -231,8 +231,9 @@ openocd -f interface/stlink-dap.cfg -f target/stm32h7x.cfg
 {"probe_selector": "auto", "target_chip": "STM32H745", "backend": "gdb", "openocd_address": "127.0.0.1:3333"}
 ```
 
-任何 GDB 客户端连接时 OpenOCD 都会探测 flash，探测失败就拒绝连接，所以上面
-`gdb_memory_map disable` 的说明同样适用于本后端。
+在 STM32H745 上使用 OpenOCD 的默认设置即可。任何 GDB 客户端连接时 OpenOCD 都会
+探测 flash，探测失败就拒绝连接；因此在探测会失败的目标上（见上面的 ESP32 说明），
+本后端同样需要用 `gdb_memory_map disable` 启动 OpenOCD。
 
 Renode，在其 monitor 中执行：
 
