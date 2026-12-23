@@ -56,6 +56,10 @@ pub struct Args {
     #[arg(long)]
     pub allow_flash_erase: bool,
 
+    /// Allow memory write operations
+    #[arg(long)]
+    pub allow_memory_write: bool,
+
     /// Restrict memory access to safe ranges
     #[arg(long)]
     pub restrict_memory_access: bool,
@@ -241,6 +245,9 @@ impl Config {
         }
         if args.allow_flash_erase {
             self.security.allow_flash_erase = true;
+        }
+        if args.allow_memory_write {
+            self.security.allow_memory_write = true;
         }
         if args.restrict_memory_access {
             self.security.restrict_memory_access = true;

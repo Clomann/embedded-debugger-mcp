@@ -64,6 +64,7 @@ fn test_cli_explicit_values_override_config_file_values() {
         "--default-speed",
         "1600",
         "--allow-flash-erase",
+        "--allow-memory-write",
         "--restrict-memory-access",
     ]);
 
@@ -72,6 +73,7 @@ fn test_cli_explicit_values_override_config_file_values() {
     assert_eq!(config.server.max_sessions, 10);
     assert_eq!(config.debugger.default_speed_khz, 1600);
     assert!(config.security.allow_flash_erase);
+    assert!(config.security.allow_memory_write);
     assert!(config.security.restrict_memory_access);
 }
 
