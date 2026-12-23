@@ -75,6 +75,11 @@ impl GdbBackend {
         if let Some(pkt) = backend.rsp.poll_packet(GREETING_WAIT).await? {
             backend.note_async_packet(pkt);
         }
+        // Announce hwbreak/swbreak stop reasons; use no-ack mode when offered.
+        let features = backend.command("qSupported:swbreak+;hwbreak+").await?;
+        if features.split(';').any(|f| f == "QStartNoAckMode+") {
+            backend.rsp.start_no_ack().await?;
+        }
         let reply = backend.command("?").await?;
         if is_stop_reply(&reply) {
             backend.last_stop = Some(reply);
@@ -243,6 +248,35 @@ impl GdbBackend {
         le_u32(hex)
     }
 
+    async fn single_step(&mut self) -> Result<()> {
+        self.rsp.send_packet("s").await?;
+        self.running = true;
+        self.wait_stop(STOP_TIMEOUT, "step").await
+    }
+
+    /// Move off a breakpoint the core sits on, as a debugger does before it
+    /// steps or continues: servers such as OpenOCD step without regard to
+    /// breakpoints, so the core would stop at the same one again. Returns
+    /// whether it stepped.
+    async fn step_off_breakpoint(&mut self) -> Result<bool> {
+        if self.breakpoints.is_empty() {
+            return Ok(false);
+        }
+        let pc = u64::from(self.core_reg(CoreRegId::Pc).await?);
+        if !self.breakpoints.contains(&pc) {
+            return Ok(false);
+        }
+        self.expect_ok(&format!("z1,{:x},2", pc), "hardware breakpoints")
+            .await?;
+        let stepped = self.single_step().await;
+        let restored = self
+            .expect_ok(&format!("Z1,{:x},2", pc), "hardware breakpoints")
+            .await;
+        stepped?;
+        restored?;
+        Ok(true)
+    }
+
     async fn expect_ok(&mut self, payload: &str, what: &str) -> Result<()> {
         let reply = self.command(payload).await?;
         match reply.as_str() {
@@ -303,6 +337,7 @@ impl DebugBackend for GdbBackend {
         if self.running {
             return Ok(());
         }
+        self.step_off_breakpoint().await?;
         self.rsp.send_packet("c").await?;
         self.running = true;
         self.last_stop = None;
@@ -311,9 +346,10 @@ impl DebugBackend for GdbBackend {
 
     async fn step(&mut self) -> Result<()> {
         self.ensure_halted("step").await?;
-        self.rsp.send_packet("s").await?;
-        self.running = true;
-        self.wait_stop(STOP_TIMEOUT, "step").await
+        if self.step_off_breakpoint().await? {
+            return Ok(());
+        }
+        self.single_step().await
     }
 
     async fn reset(&mut self, _halt_after: bool) -> Result<()> {
@@ -537,6 +573,11 @@ mod tests {
         stop_after_ms: Option<u64>,
         /// Announce the halt with a stop reply on connect, as Renode does.
         greet_with_stop: bool,
+        /// While running, send keep-alive packets and wait for their ack, as
+        /// OpenOCD does (it blocks until the `+` arrives).
+        keep_alive: bool,
+        /// Do not offer QStartNoAckMode.
+        no_ack_unsupported: bool,
         packets: Vec<String>,
     }
 
@@ -579,11 +620,29 @@ mod tests {
             sock.write_all(&frame("S05")).await.unwrap();
         }
         let mut running = false;
+        let mut ack = true;
         let mut pc = PC;
+        let mut bps = std::collections::HashSet::new();
         let mut stop_at: Option<tokio::time::Instant> = None;
+        let keep_alive = stub.lock().unwrap().keep_alive;
+        let mut tick = tokio::time::interval(Duration::from_millis(20));
         loop {
             let byte = tokio::select! {
                 b = sock.read_u8() => match b { Ok(b) => b, Err(_) => return },
+                _ = tick.tick(), if running && keep_alive => {
+                    sock.write_all(&frame("O")).await.unwrap();
+                    if ack {
+                        // Like OpenOCD: nothing else happens until the ack.
+                        loop {
+                            match sock.read_u8().await {
+                                Ok(b'+') => break,
+                                Ok(_) => continue,
+                                Err(_) => return,
+                            }
+                        }
+                    }
+                    continue;
+                }
                 _ = async { tokio::time::sleep_until(stop_at.unwrap()).await }, if stop_at.is_some() => {
                     stop_at = None;
                     running = false;
@@ -612,25 +671,54 @@ mod tests {
             }
             let mut cks = [0u8; 2];
             sock.read_exact(&mut cks).await.unwrap();
-            sock.write_all(b"+").await.unwrap();
+            if ack {
+                sock.write_all(b"+").await.unwrap();
+            }
             let pkt = String::from_utf8(data).unwrap();
-            let (no_p, no_z1, stop_after) = {
+            let (no_p, no_z1, stop_after, no_noack) = {
                 let mut s = stub.lock().unwrap();
                 s.packets.push(pkt.clone());
-                (s.no_p_packet, s.no_z1_packet, s.stop_after_ms)
+                (
+                    s.no_p_packet,
+                    s.no_z1_packet,
+                    s.stop_after_ms,
+                    s.no_ack_unsupported,
+                )
             };
             if running {
                 continue; // an all-stop server does not answer while running
             }
-            let reply = if pkt == "?" {
+            let reply = if pkt.starts_with("qSupported") {
+                if no_noack {
+                    "PacketSize=4000;qXfer:features:read+".to_string()
+                } else {
+                    "PacketSize=4000;qXfer:features:read+;QStartNoAckMode+".to_string()
+                }
+            } else if pkt == "QStartNoAckMode" && !no_noack {
+                sock.write_all(&frame("OK")).await.unwrap();
+                // The OK is still acked; then both sides stop acking.
+                loop {
+                    match sock.read_u8().await {
+                        Ok(b'+') => break,
+                        Ok(_) => continue,
+                        Err(_) => return,
+                    }
+                }
+                ack = false;
+                continue;
+            } else if pkt == "?" {
                 "T05".to_string()
+            } else if pkt == "c" && bps.contains(&pc) {
+                "T05hwbreak:;".to_string() // like OpenOCD: stops at once
             } else if pkt == "c" {
                 running = true;
                 stop_at =
                     stop_after.map(|ms| tokio::time::Instant::now() + Duration::from_millis(ms));
                 continue;
             } else if pkt == "s" {
-                pc += 2;
+                if !bps.contains(&pc) {
+                    pc += 2; // like OpenOCD: a breakpoint here keeps the core in place
+                }
                 "T05".to_string()
             } else if let Some(args) = pkt.strip_prefix("qXfer:features:read:target.xml:") {
                 xfer(TARGET_XML, args)
@@ -655,6 +743,12 @@ mod tests {
                 if no_z1 {
                     String::new()
                 } else {
+                    let addr = u32::from_str_radix(pkt.split(',').nth(1).unwrap(), 16).unwrap();
+                    if pkt.starts_with('Z') {
+                        bps.insert(addr);
+                    } else {
+                        bps.remove(&addr);
+                    }
                     "OK".to_string()
                 }
             } else {
@@ -701,6 +795,33 @@ mod tests {
             b.read_bytes(0x2000_0000, 4).await.unwrap(),
             [0xde, 0xad, 0xbe, 0xef]
         );
+    }
+
+    #[tokio::test]
+    async fn keep_alives_while_running_do_not_block_the_server() {
+        let (mut b, _) = start(Stub {
+            keep_alive: true,
+            ..Stub::default()
+        })
+        .await;
+        b.run().await.unwrap();
+        sleep(Duration::from_millis(200)).await; // a few keep-alives
+        b.halt()
+            .await
+            .expect("the server must not hang waiting for acks");
+        assert_eq!(b.core_reg(CoreRegId::Pc).await.unwrap(), PC);
+    }
+
+    #[tokio::test]
+    async fn works_in_ack_mode_when_no_ack_is_not_offered() {
+        let (mut b, _) = start(Stub {
+            no_ack_unsupported: true,
+            ..Stub::default()
+        })
+        .await;
+        b.run().await.unwrap();
+        b.halt().await.unwrap();
+        assert_eq!(b.core_reg(CoreRegId::Pc).await.unwrap(), PC);
     }
 
     #[tokio::test]
@@ -757,6 +878,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn step_and_run_move_off_a_breakpoint_the_core_sits_on() {
+        let (mut b, stub) = start(Stub::default()).await;
+        b.set_hw_breakpoint(u64::from(PC)).await.unwrap();
+        b.step().await.unwrap();
+        assert_eq!(b.core_reg(CoreRegId::Pc).await.unwrap(), PC + 2);
+        let packets = stub.lock().unwrap().packets.clone();
+        assert!(packets.ends_with(&[
+            "z1,8000100,2".to_string(),
+            "s".to_string(),
+            "Z1,8000100,2".to_string(),
+            "pf".to_string(),
+        ]));
+
+        let (mut b, _) = start(Stub::default()).await;
+        b.set_hw_breakpoint(u64::from(PC)).await.unwrap();
+        b.run().await.unwrap();
+        sleep(Duration::from_millis(50)).await;
+        assert_eq!(b.status().await.unwrap(), CoreState::Running);
+    }
+
+    #[tokio::test]
     async fn unsupported_packets_and_reset_are_errors() {
         let (mut b, _) = start(Stub {
             no_z1_packet: true,
@@ -773,6 +915,7 @@ mod tests {
         let (mut b, stub) = start(Stub::default()).await;
         b.set_hw_breakpoint(0x0800_0200).await.unwrap();
         b.detach().await.unwrap();
+        sleep(Duration::from_millis(50)).await; // no-ack: 'c' returns before it arrives
         let packets = stub.lock().unwrap().packets.clone();
         let tail: Vec<&str> = packets
             .iter()

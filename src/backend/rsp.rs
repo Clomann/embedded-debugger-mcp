@@ -51,6 +51,8 @@ pub(crate) fn decode_hex(s: &str) -> Result<Vec<u8>> {
 
 pub struct RspClient {
     stream: TcpStream,
+    /// Whether packets are acknowledged with `+` (until `QStartNoAckMode`).
+    ack: bool,
 }
 
 impl RspClient {
@@ -58,7 +60,7 @@ impl RspClient {
         let stream = TcpStream::connect(addr).await.map_err(|e| {
             DebugError::ConnectionFailed(format!("OpenOCD RSP connect to {}: {}", addr, e))
         })?;
-        Ok(Self { stream })
+        Ok(Self { stream, ack: true })
     }
 
     /// Send a framed packet `$payload#cc` and wait for the `+` acknowledgement.
@@ -66,7 +68,21 @@ impl RspClient {
         let framed = format!("${}#{:02x}", payload, checksum(payload.as_bytes()));
         self.stream.write_all(framed.as_bytes()).await?;
         self.stream.flush().await?;
-        self.read_ack().await
+        if self.ack {
+            self.read_ack().await
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Switch to no-ack mode (`QStartNoAckMode`), so the peer never waits for
+    /// a `+` that we would only send on the next request. OpenOCD sends
+    /// keep-alive packets while the target runs and blocks until they are
+    /// acknowledged. Returns whether the peer agreed.
+    pub async fn start_no_ack(&mut self) -> Result<bool> {
+        let reply = self.command("QStartNoAckMode").await?;
+        self.ack = reply != "OK";
+        Ok(!self.ack)
     }
 
     async fn read_ack(&mut self) -> Result<()> {
@@ -111,8 +127,10 @@ impl RspClient {
         }
         let mut cks = [0u8; 2];
         self.stream.read_exact(&mut cks).await?;
-        self.stream.write_all(b"+").await?;
-        self.stream.flush().await?;
+        if self.ack {
+            self.stream.write_all(b"+").await?;
+            self.stream.flush().await?;
+        }
         String::from_utf8(data)
             .map_err(|e| DebugError::InternalError(format!("RSP non-utf8 payload: {}", e)))
     }
