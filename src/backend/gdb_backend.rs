@@ -15,8 +15,9 @@
 //! - an empty reply (the server does not support a packet) is an error, never
 //!   a silent success
 //!
-//! Reset has no standard packet; it is left to the GDB server (or the backend
-//! "openocd", which issues `monitor reset`).
+//! Reset has no standard packet. It goes through the server's own command
+//! `monitor reset halt` (OpenOCD, pyOCD); the reply is checked, so a server
+//! that does not know it (Renode, QEMU) gives an error, not a false success.
 
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -277,6 +278,70 @@ impl GdbBackend {
         Ok(true)
     }
 
+    /// Run one of the server's own commands (`qRcmd`, GDB's `monitor`). An
+    /// error, an empty reply (no `qRcmd`) or output saying the command is
+    /// unknown is an error; otherwise the command's output is returned.
+    async fn monitor(&mut self, cmd: &str) -> Result<String> {
+        self.rsp
+            .send_packet(&format!("qRcmd,{}", encode_hex(cmd.as_bytes())))
+            .await?;
+        let mut out = String::new();
+        loop {
+            let pkt = tokio::time::timeout(COMMAND_TIMEOUT, self.rsp.recv_packet())
+                .await
+                .map_err(|_| DebugError::OperationTimeout)??;
+            if pkt == "OK" {
+                break;
+            }
+            if pkt.is_empty() {
+                return Err(DebugError::InternalError(format!(
+                    "the server has no 'monitor' commands (qRcmd), so '{}' is not available",
+                    cmd
+                )));
+            }
+            if is_error_reply(&pkt) {
+                return Err(DebugError::InternalError(format!(
+                    "the server refused 'monitor {}': {} {}",
+                    cmd,
+                    pkt,
+                    out.trim()
+                )));
+            }
+            if let Some(rest) = pkt.strip_prefix('O') {
+                if let Ok(bytes) = decode_hex(rest) {
+                    out.push_str(&String::from_utf8_lossy(&bytes));
+                }
+                continue; // console output; a bare 'O' is a keep-alive
+            }
+            // OpenOCD sends a command's output as one hex packet without 'OK'.
+            let bytes = decode_hex(&pkt).map_err(|_| {
+                DebugError::InternalError(format!(
+                    "unexpected reply to 'monitor {}': {:?}",
+                    cmd, pkt
+                ))
+            })?;
+            out.push_str(&String::from_utf8_lossy(&bytes));
+            break;
+        }
+        let lower = out.to_lowercase();
+        if [
+            "invalid command",
+            "unknown command",
+            "not supported",
+            "error",
+        ]
+        .iter()
+        .any(|s| lower.contains(s))
+        {
+            return Err(DebugError::InternalError(format!(
+                "the server did not run 'monitor {}': {}",
+                cmd,
+                out.trim()
+            )));
+        }
+        Ok(out)
+    }
+
     async fn expect_ok(&mut self, payload: &str, what: &str) -> Result<()> {
         let reply = self.command(payload).await?;
         match reply.as_str() {
@@ -352,12 +417,33 @@ impl DebugBackend for GdbBackend {
         self.single_step().await
     }
 
-    async fn reset(&mut self, _halt_after: bool) -> Result<()> {
-        Err(DebugError::InternalError(
-            "the GDB protocol has no standard reset; reset the target through the GDB \
-             server (or connect with backend=\"openocd\", which uses 'monitor reset')"
-                .to_string(),
-        ))
+    async fn reset(&mut self, halt_after: bool) -> Result<()> {
+        self.poll_stop().await?;
+        let was_running = self.running;
+        self.halt().await?;
+        if let Err(e) = self.monitor("reset halt").await {
+            if was_running {
+                self.run().await?; // leave the target as it was
+            }
+            return Err(DebugError::InternalError(format!(
+                "reset failed: the GDB protocol has no standard reset, and the server's \
+                 'monitor reset halt' (OpenOCD, pyOCD) did not work: {}",
+                e
+            )));
+        }
+        let reply = self.command("?").await?;
+        if !is_stop_reply(&reply) {
+            return Err(DebugError::InternalError(format!(
+                "after 'monitor reset halt' the server does not report a halted target: {:?}",
+                reply
+            )));
+        }
+        self.running = false;
+        self.last_stop = Some(reply);
+        if !halt_after {
+            self.run().await?;
+        }
+        Ok(())
     }
 
     async fn core_reg(&mut self, reg: CoreRegId) -> Result<u32> {
@@ -429,6 +515,11 @@ impl DebugBackend for GdbBackend {
         }
         self.run().await
     }
+}
+
+/// "E01", or Renode's "E9999". Command output comes as lowercase hex.
+fn is_error_reply(pkt: &str) -> bool {
+    pkt.len() > 1 && pkt.starts_with('E') && pkt[1..].chars().all(|c| c.is_ascii_digit())
 }
 
 fn is_stop_reply(pkt: &str) -> bool {
@@ -563,6 +654,7 @@ mod tests {
     const R0: u32 = 0x2000_6C54;
     const SP: u32 = 0x2000_1000;
     const PC: u32 = 0x0800_0100;
+    const RESET_PC: u32 = 0x0800_0400;
 
     /// What the fake GDB server does, and what it saw.
     #[derive(Default)]
@@ -578,6 +670,8 @@ mod tests {
         keep_alive: bool,
         /// Do not offer QStartNoAckMode.
         no_ack_unsupported: bool,
+        /// Answer 'monitor reset halt' like a server that does not know it.
+        no_reset: bool,
         packets: Vec<String>,
     }
 
@@ -675,7 +769,7 @@ mod tests {
                 sock.write_all(b"+").await.unwrap();
             }
             let pkt = String::from_utf8(data).unwrap();
-            let (no_p, no_z1, stop_after, no_noack) = {
+            let (no_p, no_z1, stop_after, no_noack, no_reset) = {
                 let mut s = stub.lock().unwrap();
                 s.packets.push(pkt.clone());
                 (
@@ -683,6 +777,7 @@ mod tests {
                     s.no_z1_packet,
                     s.stop_after_ms,
                     s.no_ack_unsupported,
+                    s.no_reset,
                 )
             };
             if running {
@@ -706,6 +801,16 @@ mod tests {
                 }
                 ack = false;
                 continue;
+            } else if let Some(hexcmd) = pkt.strip_prefix("qRcmd,") {
+                let cmd = String::from_utf8(decode_hex(hexcmd).unwrap()).unwrap();
+                if cmd == "reset halt" && !no_reset {
+                    pc = RESET_PC;
+                    let line = encode_hex(b"[cpu0] halted due to debug-request\n");
+                    sock.write_all(&frame(&format!("O{}", line))).await.unwrap();
+                    "OK".to_string()
+                } else {
+                    encode_hex(format!("invalid command name \"{}\"\n", cmd).as_bytes())
+                }
             } else if pkt == "?" {
                 "T05".to_string()
             } else if pkt == "c" && bps.contains(&pc) {
@@ -907,7 +1012,37 @@ mod tests {
         .await;
         let err = b.set_hw_breakpoint(0x0800_0200).await.unwrap_err();
         assert!(err.to_string().contains("does not support"), "{err}");
-        assert!(b.reset(true).await.is_err());
+
+        let (mut b, _) = start(Stub {
+            no_reset: true,
+            ..Stub::default()
+        })
+        .await;
+        b.run().await.unwrap();
+        let err = b.reset(true).await.unwrap_err();
+        assert!(err.to_string().contains("invalid command name"), "{err}");
+        // A failed reset leaves a running target running.
+        assert_eq!(b.status().await.unwrap(), CoreState::Running);
+    }
+
+    #[test]
+    fn error_replies_include_renodes() {
+        assert!(is_error_reply("E01") && is_error_reply("E9999"));
+        assert!(!is_error_reply("OK") && !is_error_reply("E") && !is_error_reply("4572726f72"));
+    }
+
+    #[tokio::test]
+    async fn reset_goes_through_monitor_reset_halt() {
+        let (mut b, stub) = start(Stub::default()).await;
+        b.run().await.unwrap();
+        b.reset(true).await.unwrap(); // halts the running target first
+        assert_eq!(b.status().await.unwrap(), CoreState::Halted);
+        assert_eq!(b.core_reg(CoreRegId::Pc).await.unwrap(), RESET_PC);
+        b.reset(false).await.unwrap();
+        assert_eq!(b.status().await.unwrap(), CoreState::Running);
+        let packets = stub.lock().unwrap().packets.clone();
+        let reset = format!("qRcmd,{}", encode_hex(b"reset halt"));
+        assert_eq!(packets.iter().filter(|p| **p == reset).count(), 2);
     }
 
     #[tokio::test]

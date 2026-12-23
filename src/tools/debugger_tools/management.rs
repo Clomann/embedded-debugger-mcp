@@ -453,9 +453,10 @@ impl EmbeddedDebuggerToolHandler {
             GDB server: {}\n\
             Target: {}\n\
             Halted after connect: {}\n\n\
-            Available: read_memory, write_memory, halt, run, step, breakpoints, \
+            Available: read_memory, write_memory, halt, run, step, reset, breakpoints, \
             diagnose_fault. Memory, registers and breakpoints need a halted target. \
-            Reset goes through the GDB server; flash and RTT require the probe-rs backend. \
+            reset uses the server's 'monitor reset halt' (OpenOCD, pyOCD). \
+            Flash and RTT require the probe-rs backend. \
             disconnect removes this session's breakpoints and leaves the target running.",
             session_id, address, args.target_chip, args.halt_after_connect
         );
