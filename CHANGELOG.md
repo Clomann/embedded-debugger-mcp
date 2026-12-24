@@ -3,7 +3,7 @@
 ## Unreleased
 
 ### Added
-- **Generic GDB server backend.** `connect` takes `backend: "gdb"` to drive any GDB server (OpenOCD, pyOCD, J-Link GDB Server, QEMU, Renode) at `openocd_address` with standard RSP packets only. Registers come from the server's target description (`p`, or `g` when `p` is unsupported); run, halt and step use `c`, the interrupt byte and `s`. The backend tracks the run state: `get_status` reports `Running`, a breakpoint hit is picked up on the next call, and memory, register and breakpoint access on a running target is refused at once instead of blocking. An empty reply counts as unsupported, never as success. With OpenOCD the backend uses no-ack mode (OpenOCD blocks on unacknowledged keep-alives while the target runs) and, like GDB, steps off a breakpoint the core sits on before `step` or `run`. `disconnect` removes the session's breakpoints and leaves the target running. Reset has no standard packet: it uses the server's `monitor reset halt` (OpenOCD, pyOCD) and checks the reply and the halt, so a server without it (Renode) reports an error. No flash or RTT on this backend. The `openocd` and `probe-rs` backends are unchanged.
+- **Generic GDB server backend.** `connect` takes `backend: "gdb"` to drive any GDB server (OpenOCD, pyOCD, J-Link GDB Server, QEMU, Renode) at `openocd_address` with standard RSP packets only. Registers come from the server's target description (`p`, or `g` when `p` is unsupported); run, halt and step use `c`, the interrupt byte and `s`. The backend tracks the run state: `get_status` reports `Running`, a breakpoint hit is picked up on the next call, and memory, register and breakpoint access on a running target is refused at once instead of blocking. An empty reply counts as unsupported, never as success. With OpenOCD the backend uses no-ack mode (OpenOCD blocks on unacknowledged keep-alives while the target runs) and, like GDB, steps off a breakpoint the core sits on before `step` or `run`. `disconnect` removes the session's breakpoints and leaves the target running. Reset has no standard packet: it uses the server's `monitor reset halt` (OpenOCD, pyOCD) and checks the reply and the halt, so a server without it (Renode, QEMU) reports an error. No flash or RTT on this backend. The `openocd` and `probe-rs` backends are unchanged.
 - **`gdb_smoke` example.** `cargo run --example gdb_smoke -- [addr] [mem_hex]` halts, reads PC/SP/LR and memory, steps, runs and detaches against any GDB server. It writes nothing.
 
 ### Docs
@@ -13,7 +13,7 @@
 - A fake GDB server in `gdb_backend.rs` covers registers from the target description, the `g` fallback, run-state tracking, breakpoint hits, stepping off a breakpoint, ack and no-ack mode, an unasked stop reply on connect, unsupported packets, reset and detach. Offline only.
 
 ### Notes
-- The `gdb` backend was tested on Renode 1.16 and on a real STM32H745 (both cores) through OpenOCD 0.12. QEMU and pyOCD have not been tried yet.
+- The `gdb` backend was tested on Renode 1.16, QEMU 7.2 (`netduinoplus2`) and a real STM32H745 (both cores) through OpenOCD 0.12. pyOCD has not been tried yet.
 
 ## 0.4.0 — 2026-12-08
 

@@ -212,13 +212,13 @@ probe-rs。
   `halt_after_connect: false`，连接后会立即恢复运行（GDB server 在调试器接入时会
   halt 目标）。
 - `reset` 没有标准报文。它发送 server 自己的 `monitor reset halt`（OpenOCD、
-  pyOCD），检查回复，并确认目标随后报告已 halt。不支持该命令的 server（Renode）
+  pyOCD），检查回复，并确认目标随后报告已 halt。不支持该命令的 server（Renode、QEMU）
   会返回错误，正在运行的目标保持运行。
 - `connect` 仍要求填写 `probe_selector` 和 `target_chip`，但在这里只作标签；
   连接到哪个核由 GDB server 决定。
 
-已在 Renode 上以及通过 OpenOCD 0.12 在真实 STM32H745（两个核）上验证。QEMU 和
-pyOCD 使用同样的协议，但尚未实测。
+已在 Renode 1.16、QEMU 7.2（`netduinoplus2`）上以及通过 OpenOCD 0.12 在真实
+STM32H745（两个核）上验证。pyOCD 使用同样的协议，但尚未实测。
 
 OpenOCD（每个核一个 GDB 端口；要调试 STM32H745 的第二个核，在 target 配置之前加
 `-c "set DUAL_CORE 1"`，并连接 3334 端口）：
@@ -253,8 +253,8 @@ QEMU（`-s` 在 1234 端口开启 GDB server，`-S` 让 CPU 保持停止，直�
 qemu-system-arm -M netduinoplus2 -nographic -kernel firmware.elf -s -S
 ```
 
-连接时 `openocd_address` 填 `127.0.0.1:1234`。任何适用于该机器的 Cortex-M ELF
-都可以；`examples/defmt_rtt` 的 STM32F4 内存布局与它一致。
+连接时 `openocd_address` 填 `127.0.0.1:1234`。STM32F4 的 ELF 即可，
+例如 Renode 的 `stm32f4_discovery.resc` 加载的 Contiki 演示程序。
 
 不想先配置 MCP 客户端时，可以直接用 smoke 示例试一个 server。它会 halt、读寄存器
 和内存、单步、运行、再次 halt，最后 detach，全程不写入任何内容：

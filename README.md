@@ -231,13 +231,14 @@ How it behaves:
   connect (GDB servers halt it when a debugger attaches).
 - `reset` has no standard packet. It sends the server's `monitor reset halt`
   (OpenOCD, pyOCD), checks the reply, and checks that the target then reports
-  a halt. A server without that command (Renode) returns an error, and a
+  a halt. A server without that command (Renode, QEMU) returns an error, and a
   running target keeps running.
 - `probe_selector` and `target_chip` are required by `connect` but only
   labels here; the GDB server decides which core you talk to.
 
-Checked on Renode and on a real STM32H745 (both cores) through OpenOCD 0.12.
-QEMU and pyOCD speak the same protocol but have not been tried yet.
+Checked on Renode 1.16, on QEMU 7.2 (`netduinoplus2`) and on a real STM32H745
+(both cores) through OpenOCD 0.12. pyOCD speaks the same protocol but has not
+been tried yet.
 
 OpenOCD (one GDB port per core; for the STM32H745's second core, start it with
 `-c "set DUAL_CORE 1"` before the target config and use port 3334):
@@ -274,8 +275,8 @@ a debugger continues it):
 qemu-system-arm -M netduinoplus2 -nographic -kernel firmware.elf -s -S
 ```
 
-Connect with `openocd_address` `127.0.0.1:1234`. Any Cortex-M ELF for that
-machine works; the STM32F4 memory map of `examples/defmt_rtt` matches it.
+Connect with `openocd_address` `127.0.0.1:1234`. An STM32F4 ELF works, for
+example the Contiki demo that Renode's `stm32f4_discovery.resc` loads.
 
 To try a server without an MCP client, run the smoke example against it. It
 halts, reads registers and memory, steps, runs, halts again and detaches,
